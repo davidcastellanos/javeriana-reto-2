@@ -1,0 +1,599 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'ECS Cluster con Fargate para sistema de alertas vehiculares'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Description: Nombre del proyecto
+    
+  Environment:
+    Type: String
+    Description: Ambiente (dev/prod)
+    
+  VPCId:
+    Type: String
+    Description: VPC ID
+    
+  PrivateSubnet1:
+    Type: String
+    Description: Private Subnet 1
+    
+  PrivateSubnet2:
+    Type: String
+    Description: Private Subnet 2
+    
+  TaskExecutionRole:
+    Type: String
+    Description: Task Execution Role ARN
+    
+  TaskRole:
+    Type: String
+    Description: Task Role ARN
+    
+  EmergencyQueueUrl:
+    Type: String
+    Description: Emergency Queue URL
+    
+  PositionQueueUrl:
+    Type: String
+    Description: Position Queue URL
+    
+  LogsQueueUrl:
+    Type: String
+    Description: Logs Queue URL
+    
+  APIGatewayTargetGroup:
+    Type: String
+    Description: API Gateway Target Group ARN
+    
+  # SES Configuration Parameters
+  SESConfigurationSet:
+    Type: String
+    Description: SES Configuration Set para métricas
+    
+  VerifiedEmail:
+    Type: String
+    Description: Email verificado para alertas SES
+    
+  EmailTemplateName:
+    Type: String
+    Description: Nombre del template SES para emergencias
+
+Resources:
+  # ECS Cluster
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub ${ProjectName}-${Environment}-cluster
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 70
+        - CapacityProvider: FARGATE_SPOT
+          Weight: 30
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-cluster
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  # CloudWatch Log Groups
+  IngestionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-${Environment}/ingestion
+      RetentionInDays: 7
+
+  WorkerEmergencyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-${Environment}/worker-emergency
+      RetentionInDays: 7
+
+  WorkerPositionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-${Environment}/worker-position
+      RetentionInDays: 7
+
+  LogsAggregatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-${Environment}/logs-aggregator
+      RetentionInDays: 14
+
+  # ECR Repositories (se crearán automáticamente si no existen)
+  IngestionRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/${Environment}/ingestion
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep last 10 images",
+                "selection": {
+                  "tagStatus": "untagged",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {
+                  "type": "expire"
+                }
+              }
+            ]
+          }
+
+  WorkerEmergencyRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/${Environment}/worker-emergency
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  WorkerPositionRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/${Environment}/worker-position
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  LogsAggregatorRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/${Environment}/logs-aggregator
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  # Task Definitions
+  IngestionTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-${Environment}-ingestion
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: !Ref TaskExecutionRole
+      TaskRoleArn: !Ref TaskRole
+      ContainerDefinitions:
+        - Name: ingestion
+          Image: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${IngestionRepository}:latest
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8000
+              Protocol: tcp
+          Environment:
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: SQS_EVENTS_EMERGENCY_URL
+              Value: !Ref EmergencyQueueUrl
+            - Name: SQS_EVENTS_POSITION_URL
+              Value: !Ref PositionQueueUrl
+            - Name: SQS_LOGS_URL
+              Value: !Ref LogsQueueUrl
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref IngestionLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - curl -f http://localhost:8000/health || exit 1
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 60
+
+  WorkerEmergencyTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-${Environment}-worker-emergency
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 512
+      Memory: 1024
+      ExecutionRoleArn: !Ref TaskExecutionRole
+      TaskRoleArn: !Ref TaskRole
+      ContainerDefinitions:
+        - Name: worker-emergency
+          Image: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${WorkerEmergencyRepository}:latest
+          Essential: true
+          Environment:
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: SQS_EVENTS_EMERGENCY_URL
+              Value: !Ref EmergencyQueueUrl
+            - Name: SQS_LOGS_URL
+              Value: !Ref LogsQueueUrl
+            # SES Configuration
+            - Name: VERIFIED_EMAIL
+              Value: !Ref VerifiedEmail
+            - Name: EMAIL_TEMPLATE_NAME
+              Value: !Ref EmailTemplateName
+            - Name: SES_CONFIG_SET
+              Value: !Ref SESConfigurationSet
+          Secrets:
+            - Name: GMAIL_USER
+              ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/${Environment}/gmail-credentials:gmail_user::'
+            - Name: GMAIL_APP_PASS
+              ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/${Environment}/gmail-credentials:gmail_app_password::'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerEmergencyLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  WorkerPositionTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-${Environment}-worker-position
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: !Ref TaskExecutionRole
+      TaskRoleArn: !Ref TaskRole
+      ContainerDefinitions:
+        - Name: worker-position
+          Image: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${WorkerPositionRepository}:latest
+          Essential: true
+          Environment:
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: SQS_EVENTS_POSITION_URL
+              Value: !Ref PositionQueueUrl
+            - Name: SQS_LOGS_URL
+              Value: !Ref LogsQueueUrl
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerPositionLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  LogsAggregatorTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-${Environment}-logs-aggregator
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: !Ref TaskExecutionRole
+      TaskRoleArn: !Ref TaskRole
+      ContainerDefinitions:
+        - Name: logs-aggregator
+          Image: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${LogsAggregatorRepository}:latest
+          Essential: true
+          Environment:
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: SQS_LOGS_URL
+              Value: !Ref LogsQueueUrl
+            - Name: LOG_GROUP_NAME
+              Value: !Ref LogsAggregatorLogGroup
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogsAggregatorLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  # ECS Services
+  IngestionService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub ${ProjectName}-${Environment}-ingestion
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref IngestionTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - !ImportValue 
+                Fn::Sub: ${ProjectName}-${Environment}-ecs-sg
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+          AssignPublicIp: DISABLED
+      LoadBalancers:
+        - ContainerName: ingestion
+          ContainerPort: 8000
+          TargetGroupArn: !Ref APIGatewayTargetGroup
+      HealthCheckGracePeriodSeconds: 60
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-ingestion-service
+
+  WorkerEmergencyService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub ${ProjectName}-${Environment}-worker-emergency
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref WorkerEmergencyTaskDefinition
+      DesiredCount: 5  # Optimizado para latencia <15s
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - !ImportValue 
+                Fn::Sub: ${ProjectName}-${Environment}-ecs-sg
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+          AssignPublicIp: DISABLED
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-worker-emergency-service
+
+  WorkerPositionService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub ${ProjectName}-${Environment}-worker-position
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref WorkerPositionTaskDefinition
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - !ImportValue 
+                Fn::Sub: ${ProjectName}-${Environment}-ecs-sg
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+          AssignPublicIp: DISABLED
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-worker-position-service
+
+  LogsAggregatorService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub ${ProjectName}-${Environment}-logs-aggregator
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref LogsAggregatorTaskDefinition
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - !ImportValue 
+                Fn::Sub: ${ProjectName}-${Environment}-ecs-sg
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+          AssignPublicIp: DISABLED
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-logs-aggregator-service
+
+  # Auto Scaling Targets
+  WorkerEmergencyScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MaxCapacity: 8  # Mantener bajo límite de 10 instancias total
+      MinCapacity: 2  # Mínimo para alta disponibilidad
+      ResourceId: !Sub 'service/${ECSCluster}/${WorkerEmergencyService.Name}'
+      RoleARN: !ImportValue 
+        Fn::Sub: ${ProjectName}-${Environment}-autoscaling-role
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  WorkerPositionScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MaxCapacity: 3  # Escalabilidad moderada para position events
+      MinCapacity: 1
+      ResourceId: !Sub 'service/${ECSCluster}/${WorkerPositionService.Name}'
+      RoleARN: !ImportValue 
+        Fn::Sub: ${ProjectName}-${Environment}-autoscaling-role
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  # Scaling Policies basadas en SQS
+  WorkerEmergencyScaleUpPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub ${ProjectName}-${Environment}-emergency-scale-up
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref WorkerEmergencyScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60  # 1 minuto para emergencias (rápido)
+        MetricAggregationType: Average
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            MetricIntervalUpperBound: 5
+            ScalingAdjustment: 1  # +1 instancia si queue < 5 mensajes
+          - MetricIntervalLowerBound: 5
+            MetricIntervalUpperBound: 15
+            ScalingAdjustment: 2  # +2 instancias si queue 5-15 mensajes
+          - MetricIntervalLowerBound: 15
+            ScalingAdjustment: 3  # +3 instancias si queue > 15 mensajes
+
+  WorkerEmergencyScaleDownPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub ${ProjectName}-${Environment}-emergency-scale-down
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref WorkerEmergencyScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 300  # 5 minutos cooldown para scale down
+        MetricAggregationType: Average
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: -1  # -1 instancia si queue vacía
+
+  WorkerPositionScaleUpPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub ${ProjectName}-${Environment}-position-scale-up
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref WorkerPositionScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 120  # 2 minutos para position events
+        MetricAggregationType: Average
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            MetricIntervalUpperBound: 50
+            ScalingAdjustment: 1
+          - MetricIntervalLowerBound: 50
+            ScalingAdjustment: 2
+
+  WorkerPositionScaleDownPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub ${ProjectName}-${Environment}-position-scale-down
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref WorkerPositionScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 300
+        MetricAggregationType: Average
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: -1
+
+  # CloudWatch Alarms para SQS backlog
+  EmergencyQueueDepthAlarmHigh:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-queue-depth-high
+      AlarmDescription: 'Emergency queue has messages - scale up workers'
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 60  # 1 minuto para emergencias
+      EvaluationPeriods: 1
+      Threshold: 1  # Scale up si hay al menos 1 mensaje
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-emergency-events
+      AlarmActions:
+        - !Ref WorkerEmergencyScaleUpPolicy
+
+  EmergencyQueueDepthAlarmLow:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-queue-depth-low
+      AlarmDescription: 'Emergency queue is empty - scale down workers'
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 300  # 5 minutos antes de scale down
+      EvaluationPeriods: 2  # 2 periodos consecutivos vacíos
+      Threshold: 0
+      ComparisonOperator: LessThanThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-emergency-events
+      AlarmActions:
+        - !Ref WorkerEmergencyScaleDownPolicy
+
+  PositionQueueDepthAlarmHigh:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-position-queue-depth-high
+      AlarmDescription: 'Position queue backlog - scale up workers'
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 120  # 2 minutos para position events
+      EvaluationPeriods: 2
+      Threshold: 25  # Scale up si hay > 25 mensajes
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-position-events
+      AlarmActions:
+        - !Ref WorkerPositionScaleUpPolicy
+
+  PositionQueueDepthAlarmLow:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-position-queue-depth-low
+      AlarmDescription: 'Position queue is empty - scale down workers'
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3  # 3 periodos vacíos antes de scale down
+      Threshold: 0
+      ComparisonOperator: LessThanThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-position-events
+      AlarmActions:
+        - !Ref WorkerPositionScaleDownPolicy
+
+Outputs:
+  ClusterArn:
+    Description: ECS Cluster ARN
+    Value: !GetAtt ECSCluster.Arn
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-cluster-arn
+
+  ClusterName:
+    Description: ECS Cluster Name
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-cluster-name
+
+  # ECR Repository URIs
+  IngestionRepositoryURI:
+    Description: Ingestion ECR Repository URI
+    Value: !GetAtt IngestionRepository.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-ingestion-repo-uri
+
+  WorkerEmergencyRepositoryURI:
+    Description: Worker Emergency ECR Repository URI
+    Value: !GetAtt WorkerEmergencyRepository.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-worker-emergency-repo-uri
+
+  WorkerPositionRepositoryURI:
+    Description: Worker Position ECR Repository URI
+    Value: !GetAtt WorkerPositionRepository.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-worker-position-repo-uri
+
+  LogsAggregatorRepositoryURI:
+    Description: Logs Aggregator ECR Repository URI
+    Value: !GetAtt LogsAggregatorRepository.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-logs-aggregator-repo-uri
+
+  # Service ARNs
+  IngestionServiceArn:
+    Description: Ingestion Service ARN
+    Value: !Ref IngestionService
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-ingestion-service-arn
+
+  WorkerEmergencyServiceArn:
+    Description: Worker Emergency Service ARN
+    Value: !Ref WorkerEmergencyService
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-worker-emergency-service-arn

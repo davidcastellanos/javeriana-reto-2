@@ -1,0 +1,537 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudWatch monitoring y alertas para sistema de alertas vehiculares'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Description: Nombre del proyecto
+    
+  Environment:
+    Type: String
+    Description: Ambiente (dev/prod)
+    
+  AlarmEmail:
+    Type: String
+    Description: Email para notificaciones de alertas
+    Default: tu-cuenta@gmail.com
+
+Resources:
+  # SNS Topic para notificaciones
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${ProjectName}-${Environment}-alerts
+      DisplayName: !Sub ${ProjectName} ${Environment} Alerts
+      
+  AlertsTopicSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref AlertsTopic
+      Endpoint: !Ref AlarmEmail
+
+  # CloudWatch Dashboard
+  SystemDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${ProjectName}-${Environment}-system-dashboard
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/ApiGateway", "Count", "ApiName", "${ProjectName}-${Environment}-api" ],
+                  [ ".", "4XXError", ".", "." ],
+                  [ ".", "5XXError", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "API Gateway - Requests & Errors",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/ApiGateway", "Latency", "ApiName", "${ProjectName}-${Environment}-api" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "API Gateway - Latency",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 6,
+              "width": 8,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/SQS", "ApproximateNumberOfVisibleMessages", "QueueName", "${ProjectName}-${Environment}-emergency-events" ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-position-events" ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-logs-aggregation" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "SQS - Messages in Queue",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8,
+              "y": 6,
+              "width": 8,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/SQS", "NumberOfMessagesSent", "QueueName", "${ProjectName}-${Environment}-emergency-events" ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-position-events" ],
+                  [ ".", "NumberOfMessagesReceived", ".", "${ProjectName}-${Environment}-emergency-events" ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-position-events" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "SQS - Message Throughput",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 16,
+              "y": 6,
+              "width": 8,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/ECS", "CPUUtilization", "ServiceName", "${ProjectName}-${Environment}-ingestion", "ClusterName", "${ProjectName}-${Environment}-cluster" ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-worker-emergency", ".", "." ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-worker-position", ".", "." ],
+                  [ ".", ".", ".", "${ProjectName}-${Environment}-logs-aggregator", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "ECS - CPU Utilization",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 12,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/SES", "Send", "ConfigurationSet", "${ProjectName}-${Environment}-config-set" ],
+                  [ ".", "Delivery", ".", "." ],
+                  [ ".", "Bounce", ".", "." ],
+                  [ ".", "Complaint", ".", "." ],
+                  [ ".", "Reject", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "SES - Email Metrics",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 12,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/SES", "Reputation.BounceRate" ],
+                  [ ".", "Reputation.ComplaintRate" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "SES - Reputation Metrics",
+                "period": 900,
+                "yAxis": {
+                  "left": {
+                    "min": 0,
+                    "max": 5
+                  }
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 18,
+              "width": 24,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "${ProjectName}/${Environment}/Custom", "EmailLatency" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "Custom - Email End-to-End Latency (Target: <15s)",
+                "period": 300,
+                "yAxis": {
+                  "left": {
+                    "min": 0,
+                    "max": 30000
+                  }
+                },
+                "annotations": {
+                  "horizontal": [
+                    {
+                      "label": "15s Target",
+                      "value": 15000
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+
+  # Alarmas para API Gateway
+  APIGateway4XXAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-api-4xx-errors
+      AlarmDescription: High number of 4XX errors in API Gateway
+      MetricName: 4XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub ${ProjectName}-${Environment}-api
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  APIGateway5XXAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-api-5xx-errors
+      AlarmDescription: Any 5XX errors in API Gateway (critical)
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub ${ProjectName}-${Environment}-api
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  APIGatewayLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-api-high-latency
+      AlarmDescription: High latency in API Gateway
+      MetricName: Latency
+      Namespace: AWS/ApiGateway
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 5000
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub ${ProjectName}-${Environment}-api
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  # Alarmas para SQS Emergency Queue
+  SQSEmergencyHighMessagesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-queue-backlog
+      AlarmDescription: High number of messages in emergency queue (processing bottleneck)
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 50
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-emergency-events
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  SQSEmergencyDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-dlq-messages
+      AlarmDescription: Messages in Emergency Dead Letter Queue (critical failure)
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub ${ProjectName}-${Environment}-emergency-dlq
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  # Alarmas para ECS Services
+  ECSIngestionCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ingestion-high-cpu
+      AlarmDescription: High CPU utilization in ingestion service
+      MetricName: CPUUtilization
+      Namespace: AWS/ECS
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ServiceName
+          Value: !Sub ${ProjectName}-${Environment}-ingestion
+        - Name: ClusterName
+          Value: !Sub ${ProjectName}-${Environment}-cluster
+      AlarmActions:
+        - !Ref AlertsTopic
+
+  ECSWorkerEmergencyCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-worker-emergency-high-cpu
+      AlarmDescription: High CPU utilization in emergency worker
+      MetricName: CPUUtilization
+      Namespace: AWS/ECS
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ServiceName
+          Value: !Sub ${ProjectName}-${Environment}-worker-emergency
+        - Name: ClusterName
+          Value: !Sub ${ProjectName}-${Environment}-cluster
+      AlarmActions:
+        - !Ref AlertsTopic
+
+  # Métricas personalizadas para latencia de emails
+  EmailLatencyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}-${Environment}-email-latency-metrics
+      RetentionInDays: 7
+
+  EmailLatencyMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-${Environment}/worker-emergency
+      FilterPattern: '{ $.event = "EmergencyEmailSent" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Custom
+          MetricName: EmailLatency
+          MetricValue: $.endToEndLatencyMs
+          DefaultValue: 0
+
+  # Alarma para latencia de emails (objetivo <15s = 15000ms)
+  EmailLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-email-latency-high
+      AlarmDescription: Email latency above 15 seconds (affects scoring)
+      MetricName: EmailLatency
+      Namespace: !Sub ${ProjectName}/${Environment}/Custom
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 15000
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  # Auto Scaling para ECS Services (si se necesita)
+  IngestionAutoScalingTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      ServiceNamespace: ecs
+      ResourceId: !Sub service/${ProjectName}-${Environment}-cluster/${ProjectName}-${Environment}-ingestion
+      ScalableDimension: ecs:service:DesiredCount
+      MinCapacity: 1
+      MaxCapacity: 5
+      RoleARN: !Sub arn:aws:iam::${AWS::AccountId}:role/${ProjectName}-${Environment}-autoscaling-role
+
+  IngestionScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub ${ProjectName}-${Environment}-ingestion-scaling-policy
+      PolicyType: TargetTrackingScaling
+      ServiceNamespace: ecs
+      ResourceId: !Sub service/${ProjectName}-${Environment}-cluster/${ProjectName}-${Environment}-ingestion
+      ScalableDimension: ecs:service:DesiredCount
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 70.0
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+
+  # Alarmas SES para email reliability
+  SESBounceRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-bounce-rate-high
+      AlarmDescription: SES bounce rate above acceptable threshold
+      MetricName: Bounce
+      Namespace: AWS/SES
+      Statistic: Average
+      Period: 900  # 15 minutos
+      EvaluationPeriods: 2
+      Threshold: 5  # Max 5% bounce rate
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ConfigurationSet
+          Value: !Sub ${ProjectName}-${Environment}-config-set
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  SESComplaintRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-complaint-rate-high
+      AlarmDescription: SES complaint rate above acceptable threshold
+      MetricName: Complaint
+      Namespace: AWS/SES
+      Statistic: Average
+      Period: 900
+      EvaluationPeriods: 2
+      Threshold: 0.1  # Max 0.1% complaint rate
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ConfigurationSet
+          Value: !Sub ${ProjectName}-${Environment}-config-set
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  SESDeliveryFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-delivery-failures
+      AlarmDescription: SES delivery failures detected
+      MetricName: Reject
+      Namespace: AWS/SES
+      Statistic: Sum
+      Period: 300  # 5 minutos
+      EvaluationPeriods: 1
+      Threshold: 1  # Alert on any reject
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: ConfigurationSet
+          Value: !Sub ${ProjectName}-${Environment}-config-set
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  SESReputationBouncesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-reputation-bounces
+      AlarmDescription: SES reputation impacted by bounces
+      MetricName: Reputation.BounceRate
+      Namespace: AWS/SES
+      Statistic: Average
+      Period: 900
+      EvaluationPeriods: 2
+      Threshold: 5  # Max 5% reputation bounce rate
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  SESReputationComplaintsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-reputation-complaints
+      AlarmDescription: SES reputation impacted by complaints
+      MetricName: Reputation.ComplaintRate
+      Namespace: AWS/SES
+      Statistic: Average
+      Period: 900
+      EvaluationPeriods: 2
+      Threshold: 0.1  # Max 0.1% reputation complaint rate
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  # Alarma para throughput SES
+  SESLowThroughputAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-ses-low-throughput
+      AlarmDescription: SES email send rate unusually low during test periods
+      MetricName: Send
+      Namespace: AWS/SES
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 0  # Alert if no emails sent for 15 minutes during test
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Dimensions:
+        - Name: ConfigurationSet
+          Value: !Sub ${ProjectName}-${Environment}-config-set
+      TreatMissingData: breaching  # Treat missing data as alarm
+
+Outputs:
+  DashboardURL:
+    Description: CloudWatch Dashboard URL
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${ProjectName}-${Environment}-system-dashboard
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-dashboard-url
+
+  AlertsTopicArn:
+    Description: SNS Topic ARN for alerts
+    Value: !Ref AlertsTopic
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-alerts-topic-arn
+
+  EmailLatencyMetricName:
+    Description: Custom metric name for email latency
+    Value: !Sub ${ProjectName}/${Environment}/Custom/EmailLatency
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-email-latency-metric

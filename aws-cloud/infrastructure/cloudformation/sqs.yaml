@@ -1,0 +1,255 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Colas SQS para sistema de alertas vehiculares con DLQ'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Description: Nombre del proyecto
+    
+  Environment:
+    Type: String
+    Description: Ambiente (dev/prod)
+
+Resources:
+  # Dead Letter Queues
+  EmergencyDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-emergency-dlq
+      MessageRetentionPeriod: 1209600  # 14 días
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-emergency-dlq
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  PositionDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-position-dlq
+      MessageRetentionPeriod: 1209600  # 14 días
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-position-dlq
+
+  LogsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-logs-dlq
+      MessageRetentionPeriod: 1209600  # 14 días
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-logs-dlq
+
+  # Main Queues
+  EmergencyQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-emergency-events
+      VisibilityTimeoutSeconds: 300  # 5 minutos para procesar emergencias
+      MessageRetentionPeriod: 345600  # 4 días
+      ReceiveMessageWaitTimeSeconds: 20  # Long polling
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt EmergencyDLQ.Arn
+        maxReceiveCount: 3  # Máximo 3 intentos antes de DLQ
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-emergency-events
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: QueueType
+          Value: Emergency
+
+  PositionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-position-events
+      VisibilityTimeoutSeconds: 60   # 1 minuto para posiciones
+      MessageRetentionPeriod: 86400  # 1 día (posiciones menos críticas)
+      ReceiveMessageWaitTimeSeconds: 20  # Long polling
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt PositionDLQ.Arn
+        maxReceiveCount: 5  # Más intentos para posiciones
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-position-events
+        - Key: QueueType
+          Value: Position
+
+  LogsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-logs-aggregation
+      VisibilityTimeoutSeconds: 30   # 30 segundos para logs
+      MessageRetentionPeriod: 604800 # 7 días
+      ReceiveMessageWaitTimeSeconds: 20  # Long polling
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt LogsDLQ.Arn
+        maxReceiveCount: 3
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-logs-aggregation
+        - Key: QueueType
+          Value: Logs
+
+  # CloudWatch Alarms para monitoreo
+  EmergencyQueueAlarmHighMessages:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-queue-high-messages
+      AlarmDescription: Alarma cuando hay muchos mensajes en cola de emergencias
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Average
+      Period: 300  # 5 minutos
+      EvaluationPeriods: 1
+      Threshold: 50  # Más de 50 mensajes es problema
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EmergencyQueue.QueueName
+      TreatMissingData: notBreaching
+
+  EmergencyDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-emergency-dlq-messages
+      AlarmDescription: Alarma cuando hay mensajes en DLQ de emergencias
+      MetricName: ApproximateNumberOfVisibleMessages
+      Namespace: AWS/SQS
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1  # Cualquier mensaje en DLQ es crítico
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EmergencyDLQ.QueueName
+      TreatMissingData: notBreaching
+
+  # Queue Policies para permitir acceso desde ECS
+  EmergencyQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+            Resource: !GetAtt EmergencyQueue.Arn
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - sqs:*
+            Resource: !GetAtt EmergencyQueue.Arn
+      Queues:
+        - !Ref EmergencyQueue
+
+  PositionQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+            Resource: !GetAtt PositionQueue.Arn
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - sqs:*
+            Resource: !GetAtt PositionQueue.Arn
+      Queues:
+        - !Ref PositionQueue
+
+  LogsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+            Resource: !GetAtt LogsQueue.Arn
+      Queues:
+        - !Ref LogsQueue
+
+Outputs:
+  EmergencyQueueUrl:
+    Description: URL de la cola de eventos de emergencia
+    Value: !Ref EmergencyQueue
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-emergency-queue-url
+
+  EmergencyQueueArn:
+    Description: ARN de la cola de eventos de emergencia
+    Value: !GetAtt EmergencyQueue.Arn
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-emergency-queue-arn
+
+  PositionQueueUrl:
+    Description: URL de la cola de eventos de posición
+    Value: !Ref PositionQueue
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-position-queue-url
+
+  PositionQueueArn:
+    Description: ARN de la cola de eventos de posición
+    Value: !GetAtt PositionQueue.Arn
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-position-queue-arn
+
+  LogsQueueUrl:
+    Description: URL de la cola de logs
+    Value: !Ref LogsQueue
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-logs-queue-url
+
+  LogsQueueArn:
+    Description: ARN de la cola de logs
+    Value: !GetAtt LogsQueue.Arn
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-logs-queue-arn
+
+  # DLQ Outputs para monitoreo
+  EmergencyDLQUrl:
+    Description: URL de la DLQ de emergencias
+    Value: !Ref EmergencyDLQ
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-emergency-dlq-url
+
+  PositionDLQUrl:
+    Description: URL de la DLQ de posiciones
+    Value: !Ref PositionDLQ
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-position-dlq-url
+
+  LogsDLQUrl:
+    Description: URL de la DLQ de logs
+    Value: !Ref LogsDLQ
+    Export:
+      Name: !Sub ${ProjectName}-${Environment}-logs-dlq-url

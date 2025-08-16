@@ -1,0 +1,167 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Sistema de Alertas Vehiculares - AWS SES Configuration'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Description: Nombre del proyecto
+    
+  Environment:
+    Type: String
+    Description: Ambiente (dev/prod)
+    
+  AlertEmail:
+    Type: String
+    Description: Email para alertas de emergencia
+    AllowedPattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+
+Resources:
+  # Verificar identidad de email
+  EmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref AlertEmail
+      DkimSigningAttributes:
+        NextSigningKeyLength: RSA_2048_BIT
+      ConfigurationSetAttributes:
+        ConfigurationSetName: !Ref SESConfigurationSet
+      FeedbackAttributes:
+        EmailForwarding: false
+
+  # Configuration Set para métricas
+  SESConfigurationSet:
+    Type: AWS::SES::ConfigurationSet
+    Properties:
+      Name: !Sub '${ProjectName}-${Environment}-config-set'
+      DeliveryOptions:
+        TlsPolicy: Require
+      ReputationOptions:
+        ReputationMetricsEnabled: true
+      SendingOptions:
+        SendingEnabled: true
+      SuppressionOptions:
+        SuppressedReasons:
+          - BOUNCE
+          - COMPLAINT
+
+  # Event destination para CloudWatch
+  SESEventDestination:
+    Type: AWS::SES::ConfigurationSetEventDestination
+    Properties:
+      ConfigurationSetName: !Ref SESConfigurationSet
+      EventDestination:
+        Name: !Sub '${ProjectName}-${Environment}-cloudwatch-destination'
+        Enabled: true
+        MatchingEventTypes:
+          - send
+          - bounce
+          - complaint
+          - delivery
+          - reject
+        CloudWatchDestination:
+          DimensionConfigurations:
+            - DimensionName: MessageTag
+              DimensionValueSource: messageTag
+              DefaultDimensionValue: default
+            - DimensionName: EmailAddress
+              DimensionValueSource: emailHeader
+              DefaultDimensionValue: unknown
+
+  # Template de email para emergencias
+  EmergencyEmailTemplate:
+    Type: AWS::SES::Template
+    Properties:
+      TemplateName: !Sub '${ProjectName}-${Environment}-emergency-alert'
+      Template:
+        TemplateName: !Sub '${ProjectName}-${Environment}-emergency-alert'
+        SubjectPart: '🚨 ALERTA VEHICULAR: {{vehicle_plate}}'
+        TextPart: |
+          EMERGENCIA VEHICULAR DETECTADA
+          
+          Vehículo: {{vehicle_plate}}
+          ID Correlación: {{correlation_id}}
+          Coordenadas: {{latitude}}, {{longitude}}
+          Estado: {{status}}
+          Timestamp: {{timestamp}}
+          
+          Sistema de Alertas Vehiculares
+          Latencia E2E: {{latency_ms}}ms
+        HtmlPart: |
+          <!DOCTYPE html>
+          <html>
+          <head>
+              <meta charset="UTF-8">
+              <title>Alerta Vehicular</title>
+          </head>
+          <body style="font-family: Arial, sans-serif; background-color: #f4f4f4; margin: 0; padding: 20px;">
+              <div style="max-width: 600px; margin: 0 auto; background-color: white; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
+                  <div style="background: linear-gradient(135deg, #ff4444, #cc0000); color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0;">
+                      <h1 style="margin: 0; font-size: 24px;">🚨 ALERTA VEHICULAR</h1>
+                      <p style="margin: 10px 0 0 0; font-size: 16px;">Emergencia detectada en tiempo real</p>
+                  </div>
+                  <div style="padding: 30px;">
+                      <div style="background-color: #ffe6e6; border-left: 4px solid #ff4444; padding: 15px; margin-bottom: 20px;">
+                          <h2 style="margin: 0 0 10px 0; color: #cc0000;">Detalles del Incidente</h2>
+                          <p style="margin: 0; font-size: 14px; color: #666;">Se ha detectado una situación de emergencia</p>
+                      </div>
+                      <table style="width: 100%; border-collapse: collapse;">
+                          <tr>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-weight: bold; width: 30%;">Vehículo:</td>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee;">{{vehicle_plate}}</td>
+                          </tr>
+                          <tr>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-weight: bold;">ID Correlación:</td>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-family: monospace;">{{correlation_id}}</td>
+                          </tr>
+                          <tr>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-weight: bold;">Coordenadas:</td>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee;">{{latitude}}, {{longitude}}</td>
+                          </tr>
+                          <tr>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-weight: bold;">Estado:</td>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee;">{{status}}</td>
+                          </tr>
+                          <tr>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee; font-weight: bold;">Timestamp:</td>
+                              <td style="padding: 8px 0; border-bottom: 1px solid #eee;">{{timestamp}}</td>
+                          </tr>
+                          <tr>
+                              <td style="padding: 8px 0; font-weight: bold;">Latencia E2E:</td>
+                              <td style="padding: 8px 0; color: #007700;">{{latency_ms}}ms</td>
+                          </tr>
+                      </table>
+                  </div>
+                  <div style="background-color: #f8f9fa; padding: 20px; text-align: center; border-radius: 0 0 8px 8px; border-top: 1px solid #eee;">
+                      <p style="margin: 0; font-size: 12px; color: #666;">
+                          Sistema de Alertas Vehiculares - Universidad Javeriana<br>
+                          Generado automáticamente por AWS SES
+                      </p>
+                  </div>
+              </div>
+          </body>
+          </html>
+
+Outputs:
+  SESConfigurationSetName:
+    Description: Nombre del Configuration Set de SES
+    Value: !Ref SESConfigurationSet
+    Export:
+      Name: !Sub '${ProjectName}-${Environment}-ses-config-set'
+      
+  EmailIdentityArn:
+    Description: ARN de la identidad de email verificada
+    Value: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${AlertEmail}'
+    Export:
+      Name: !Sub '${ProjectName}-${Environment}-email-identity-arn'
+      
+  EmergencyEmailTemplateName:
+    Description: Nombre del template de email de emergencia
+    Value: !Ref EmergencyEmailTemplate
+    Export:
+      Name: !Sub '${ProjectName}-${Environment}-email-template'
+      
+  EmailIdentity:
+    Description: Email verificado para envío de alertas
+    Value: !Ref AlertEmail
+    Export:
+      Name: !Sub '${ProjectName}-${Environment}-verified-email'
